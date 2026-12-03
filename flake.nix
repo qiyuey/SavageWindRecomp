@@ -7,6 +7,19 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       each = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; }));
+      # Same frequency-rumble fork and revision as tools/build_ci_sdl.sh.
+      forkSdl = pkgs:
+        let revision = "00c5b4a7be140d03a56d57d970ab43ec96e63ee6";
+        in (pkgs.sdl3.override { libusbSupport = true; }).overrideAttrs (old: {
+          version = "3.5.0-${builtins.substring 0 8 revision}";
+          src = pkgs.fetchurl {
+            url = "https://codeload.github.com/qiyuey/SDL/tar.gz/${revision}";
+            name = "SDL-${revision}.tar.gz";
+            hash = "sha256-kNC3klGORizp3QeDQvPIxU9J18+VQSNoNnjlb3jTVCA=";
+          };
+          doCheck = false;
+          meta = old.meta // { changelog = "https://github.com/qiyuey/SDL/commit/${revision}"; };
+        });
       versionOf = pkgs:
         let
           lines = pkgs.lib.splitString "\n" (builtins.readFile ./runtime/ui/launcher.mm);
@@ -19,6 +32,7 @@
       packages = each (pkgs:
         let
           inherit (pkgs) lib;
+          gameSdl = forkSdl pkgs;
           # The same Zig 0.17.0 the AppImage ships (tools/fetch_zig.sh). The binary is static, so it runs on NixOS.
           zigSrc = pkgs.fetchurl {
             url = "https://ziglang.org/download/0.17.0/zig-${pkgs.stdenv.hostPlatform.system}-0.17.0.tar.xz";
@@ -60,7 +74,7 @@
                 && lib.cleanSourceFilter path type;
             };
             nativeBuildInputs = with pkgs; [ clang lld pkg-config imagemagick makeWrapper ];
-            buildInputs = with pkgs; [ sdl3 ffmpeg shaderc vulkan-loader vulkan-headers zlib ];
+            buildInputs = with pkgs; [ gameSdl ffmpeg shaderc vulkan-loader vulkan-headers zlib ];
             dontConfigure = true;
             buildPhase = ''
               runHook preBuild
@@ -146,7 +160,7 @@
             # That lookup uses LD_LIBRARY_PATH, not this binary's RUNPATH, so the driver directory has to be there.
             postFixup = ''
               patchelf --set-rpath "${lib.makeLibraryPath (with pkgs; [
-                sdl3 ffmpeg shaderc vulkan-loader zlib stdenv.cc.cc.lib
+                gameSdl ffmpeg shaderc vulkan-loader zlib stdenv.cc.cc.lib
               ])}" "$out/bin/savagewind"
               wrapProgram "$out/bin/savagewind" \
                 --prefix LD_LIBRARY_PATH : /run/opengl-driver/lib \
@@ -160,14 +174,14 @@
           };
         });
 
-      devShells = each (pkgs: {
+      devShells = each (pkgs: let gameSdl = forkSdl pkgs; in {
         default = pkgs.mkShell {
           packages = with pkgs; [
             clang
             lld
             pkg-config
             gnumake
-            sdl3
+            gameSdl
             ffmpeg
             shaderc
             vulkan-loader
@@ -181,7 +195,7 @@
           # finds SDL and libstdc++ when that binary is launched from here, the same libraries the package gets.
           shellHook = ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath (with pkgs; [
-              sdl3 ffmpeg shaderc vulkan-loader zlib stdenv.cc.cc.lib
+              gameSdl ffmpeg shaderc vulkan-loader zlib stdenv.cc.cc.lib
             ])}:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:}$LD_LIBRARY_PATH"
           '';
         };

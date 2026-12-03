@@ -19,10 +19,10 @@ uint32_t kernel_current_thread_handle(void) { return 1; }
 uint64_t plat_now_ns(void) { return 1; }
 float output_window_shape(void) { return 1; }  // (16:9: the scope's frame check stays off)
 bool nvn_timeline(void) { return false; }
+NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; assert(!"unexpected texture lookup"); return NULL; }
+void nvn_sync_in_list(uint64_t guest) { (void)guest; assert(!"unexpected sync command"); }
 void rt_fatal_trace(void) { abort(); }
 void guest_call(Cpu *c, uint64_t address) { (void)c; (void)address; assert(!"unexpected guest callback"); }
-void nvn_sync_in_list(uint64_t guest) { (void)guest; }
-NvnTexture *nvn_texture_host(uint64_t guest) { (void)guest; return NULL; }
 void rt_quick_replace_ui_draw(Cpu *c, void (*native)(Cpu *)) { native(c); }
 
 static bool pause_menu;

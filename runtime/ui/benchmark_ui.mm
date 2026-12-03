@@ -252,8 +252,12 @@ void bench_ui_tab(bool *want_close) {
             kpi_card("##k5", tr("Peak VRAM"), v_vram, ImVec4(0.38f, 0.72f, 0.92f, 1.0f), cw, scale);
         }
 
-        if (snap.gpu_name[0] || snap.width > 0) {
-            ImGui::TextDisabled("%s | %dx%d | %s", snap.gpu_name[0] ? snap.gpu_name : "GPU", snap.width, snap.height, snap.settings_summary);
+        if (snap.upscaler_name) {
+            char settings[384];
+            snprintf(settings, sizeof settings, "%s: %s | %s: %s | %s: %s | %s: %s",
+                     tr("Upscaler"), tr(snap.upscaler_name), tr("Anti-aliasing"), tr(snap.aa_name),
+                     tr("Shadow resolution"), tr(snap.shadow_name), tr("Draw distance"), tr(snap.draw_distance_name));
+            ImGui::TextDisabled("%s | %dx%d | %s", snap.gpu_name[0] ? snap.gpu_name : "GPU", snap.width, snap.height, settings);
         }
 
         ImGuiTableFlags tf = ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp;
@@ -273,10 +277,12 @@ void bench_ui_tab(bool *want_close) {
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::PushID(i);
-                if (ImGui::Selectable(r->name[0] ? r->name : r->id, selected_row == i, ImGuiSelectableFlags_SpanAllColumns)) selected_row = i;
+                if (ImGui::Selectable(r->name[0] ? tr(r->name) : r->id, selected_row == i, ImGuiSelectableFlags_SpanAllColumns)) selected_row = i;
                 ImGui::PopID();
                 if (!r->valid) {
-                    ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(0.92f, 0.38f, 0.35f, 1.0f), "%s", r->fail_reason[0] ? r->fail_reason : tr("Failed"));
+                    ImGui::TableNextColumn();
+                    ImGui::TextColored(ImVec4(0.92f, 0.38f, 0.35f, 1.0f), "%s",
+                                       tr(r->fail_reason[0] ? r->fail_reason : "Failed"));
                     for (int c = 0; c < 6; c++) { ImGui::TableNextColumn(); ImGui::TextDisabled("-"); }
                     continue;
                 }
@@ -313,7 +319,7 @@ void bench_ui_tab(bool *want_close) {
         const BenchRouteStats *graph_base = find_baseline_route(baseline, has_baseline, graph_r, graph_is_overall);
         if (graph_r && graph_r->valid) {
             ImGui::TextDisabled("%s: %s (%.1f - %.1f ms, %s %.2f ms)",
-                                tr("Frame time"), graph_r->name[0] ? graph_r->name : tr("Overall"),
+                                tr("Frame time"), tr(graph_r->name[0] ? graph_r->name : "Overall"),
                                 graph_r->min_ms, graph_r->max_ms, tr("median"), graph_r->median_ms);
             if (graph_base) {
                 ImGui::SameLine();
@@ -385,7 +391,7 @@ void bench_ui_overlay(float display_w, float display_h, float scale) {
                            tr("BENCHMARK"), snap.route_idx + 1, snap.route_total > 0 ? snap.route_total : 1);
     }
     ImGui::SameLine();
-    ImGui::Text("- %s", snap.current_route_name[0] ? snap.current_route_name : "");
+    ImGui::Text("- %s", tr(snap.current_route_name));
 
     const char *phase_lbl = tr("Preparing...");
     switch (snap.phase) {

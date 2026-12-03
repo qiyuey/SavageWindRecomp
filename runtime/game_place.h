@@ -17,3 +17,8 @@ bool game_place_text(float x, float z, bool has_link, char *details, size_t deta
 // On the main field: the name that holds at x, z and the tower region (NULL: none)
 const char *game_place_name(float x, float z);
 const char *game_place_region(float x, float z);
+
+// Visit the game's place names and shrine trial titles for the given text language.
+// Labels and text are valid only inside the callback.
+bool game_place_read_names(const char *folder,
+                           void (*visit)(void *, const char *, size_t, const char *), void *ctx);

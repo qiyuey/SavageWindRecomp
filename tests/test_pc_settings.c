@@ -66,6 +66,12 @@ int main(int argc, char **argv) {
     g_settings.stick_deadzone[0] = atoi(argv[3]) != 0 ? 0.25f : STICK_DEADZONE_DEFAULT;
     g_settings.stick_deadzone[1] = atoi(argv[3]) != 0 ? 0.18f : STICK_DEADZONE_DEFAULT;
     settings_save();
+    FILE *saved = fopen(argv[1], "r");
+    assert(saved);
+    char line[256];
+    while (fgets(line, sizeof line, saved))
+        assert(!strstr(line, "rumble_strength ="));
+    fclose(saved);
     const bool keep_tone_mapper = g_settings.tone_mapper;  // (the presets set it; the next boot checks the toggle)
     // Potato: no grass, no lens flare, AMD CAS at 80%; another preset brings grass and the flare back
     graphics_preset_apply(GPRESET_POTATO);

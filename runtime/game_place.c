@@ -237,19 +237,41 @@ static const char *pool_add(const char *s) {
     return names_pool + pool_n - n;
 }
 
-static void load_names(void) {
-    names_lang = lang;
-    const char *folder = k_lang[lang].folder;
+static uint8_t *read_messages(const char *folder, size_t *size) {
     char path[64], inner[64];
     snprintf(path, sizeof path, "Pack/Bootup_%s.pack", folder);
     snprintf(inner, sizeof inner, "Message/Msg_%s.product.ssarc", folder);
-    size_t pn = 0, mn = 0;
-    uint8_t *pack = fs_game_file(path, &pn), *msg = pack_file(pack, pn, inner, &mn);
+    size_t pn = 0;
+    uint8_t *pack = fs_game_file(path, &pn), *msg = pack_file(pack, pn, inner, size);
     free(pack);
+    return msg;
+}
+
+static bool visit_messages(const uint8_t *msg, size_t n, const char *path,
+                           void (*visit)(void *, const char *, size_t, const char *), void *ctx) {
     uint32_t doff, s, e;
+    if (!msg || sarc_find(msg, n, path, &doff, &s, &e) < 0 || e < s || doff + (size_t)e > n) return false;
+    msbt_each(msg + doff + s, e - s, visit, ctx);
+    return true;
+}
+
+bool game_place_read_names(const char *folder,
+                           void (*visit)(void *, const char *, size_t, const char *), void *ctx) {
+    size_t n = 0;
+    uint8_t *msg = read_messages(folder, &n);
+    bool found = visit_messages(msg, n, "StaticMsg/LocationMarker.msbt", visit, ctx);
+    found |= visit_messages(msg, n, "StaticMsg/Dungeon.msbt", visit, ctx);
+    free(msg);
+    return found;
+}
+
+static void load_names(void) {
+    names_lang = lang;
+    const char *folder = k_lang[lang].folder;
+    size_t mn = 0;
+    uint8_t *msg = read_messages(folder, &mn);
     Msgs m = {0};
-    if (msg && sarc_find(msg, mn, "StaticMsg/LocationMarker.msbt", &doff, &s, &e) >= 0 && e >= s && doff + (size_t)e <= mn)
-        msbt_each(msg + doff + s, e - s, msg_add, &m);
+    visit_messages(msg, mn, "StaticMsg/LocationMarker.msbt", msg_add, &m);
     free(msg);
 
     // (the pool can't grow while names point into it: sized for every message once, with room)
@@ -294,7 +316,7 @@ static void load_names(void) {
     }
     int named = 0;
     for (int i = 0; i < nplaces; i++) named += places[i].name != NULL;
-    LOG("[place] %d of %d place names in %s\n", named, nplaces, path);
+    LOG("[place] %d of %d place names in Pack/Bootup_%s.pack\n", named, nplaces, folder);
     for (int i = 0; i < m.n; i++) free(m.label[i]), free(m.text[i]);
     free(m.label);
     free(m.text);

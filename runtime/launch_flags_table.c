@@ -490,6 +490,7 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_UPSCALE_ANY", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_UPSCALE_AT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_VIBRATION", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
+    {"SAVAGEWIND_VIBRATION_TIMING", LF_KIND_SWITCH, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_VK_ADDR_REPORT", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_VK_API12", LF_KIND_TEXT, LF_GROUP_OTHER, "", ""},
     {"SAVAGEWIND_VK_ASTC_CPU", LF_KIND_SWITCH, LF_GROUP_PLAY, "1", "Decodes ASTC textures on the processor even where the graphics driver can sample them. For surfaces with wrong colours on one graphics card."},
@@ -618,4 +619,4 @@ const LfInfo LF_TABLE[] = {
     {"SAVAGEWIND_XLATE_VERIFY", LF_KIND_TEXT, LF_GROUP_DEV, "", ""},
     {"SAVAGEWIND_YAZ0", LF_KIND_NUMBER, LF_GROUP_OTHER, "", ""},
 };
-const int LF_TABLE_N = 614;
+const int LF_TABLE_N = 615;

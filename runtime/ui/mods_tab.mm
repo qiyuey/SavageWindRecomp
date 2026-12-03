@@ -226,7 +226,7 @@ void mods_tab_draw(bool in_game, bool *want_restart) {
             tr("Override folder: %s\n\nThis folder loads at top priority ahead of enabled mods. Edit or remove it "
                "in Prelaunch > Launch options (or your environment)."),
             env_dir);
-        opt_action("SAVAGEWIND_ROMFS_OVERLAY", "Active", env_desc.c_str(), false);
+        opt_action("SAVAGEWIND_ROMFS_OVERLAY", tr("Active"), env_desc.c_str(), false);
     }
 
     opt_section("Mods");

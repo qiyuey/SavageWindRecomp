@@ -51,7 +51,7 @@ const char *g_save_dir = "save";
 
 // ------------------------------------------------------------------ RomFS file index (offset -> path)
 typedef struct { uint64_t start, size; char *path; int fd; const uint8_t *mem; } Overlay;
-// in-image patches (copies of RomFS tables with changes): header, dir meta, file hash, file meta
+// In-image patches: RomFS tables and same-size changes to file contents.
 typedef struct { uint64_t off, size; uint8_t *data; } Patch;
 // Lets the runtime see which game files are being streamed (e.g. which level is loading).
 typedef struct { uint64_t off, size; char *path; uint32_t meta; } RomFile;
@@ -92,6 +92,7 @@ static FsInventoryClipLayout inventory_clip_layout;
 static _Atomic bool inventory_clip_layout_valid;
 static _Atomic bool game_image_open;  // images[0] is open and indexed (fs_game_files_open)
 static pthread_mutex_t game_file_lock = PTHREAD_MUTEX_INITIALIZER;  // held while fs_game_file reads images[0]
+static ssize_t romfs_read(RomImage *m, uint8_t *dst, uint64_t size, uint64_t off);
 
 // Reboot: the next boot builds its own index / overlay when the game opens the RomFS again.
 RT_ON_RESET(fs_reset) {
@@ -1546,17 +1547,27 @@ static void haze_patch(void) {
     static const char pack_path[] = "Pack/TitleBG.pack", name[] = "WorldMgr/normal.bwinfo";
     int k = 0;
     while (k < R->rom_nfiles && strcmp(R->rom_files[k].path, pack_path)) k++;
-    char host[1200];
-    if (k == R->rom_nfiles || mods_find_file(R->ov_sub, pack_path, host, sizeof host, NULL, 0)) return;
+    if (k == R->rom_nfiles) return;
+    const RomFile *pack = &R->rom_files[k];
+    uint64_t pack_off = pack->off, pack_size = pack->size;
+    // Read from the entry the guest will see, including a mod's replacement pack.
+    if (R->ov_meta) {
+        const uint8_t *meta = R->ov_meta + pack->meta;
+        uint64_t rel;
+        memcpy(&rel, meta + 8, sizeof rel);
+        memcpy(&pack_size, meta + 0x10, sizeof pack_size);
+        pack_off = R->rom_data_off + rel;
+    }
     uint8_t head[0x20];
-    if (romfs_image_pread(R->img, head, 0x20, R->rom_files[k].off) != 0x20 || memcmp(head, "SARC", 4)) return;
+    if (pack_size < sizeof head || romfs_read(R, head, sizeof head, pack_off) != sizeof head ||
+        memcmp(head, "SARC", 4) || head[6] != 0xFF || head[7] != 0xFE || memcmp(head + 0x14, "SFAT", 4)) return;
     uint32_t doff;
     memcpy(&doff, head + 0xC, 4);
-    if (doff > (16u << 20) || doff > R->rom_files[k].size) return;
+    if (doff < sizeof head || doff > (16u << 20) || doff > pack_size) return;
     uint8_t *tab = malloc(doff);  // (the tables: the data starts at doff)
     uint32_t ds = 0, de = 0;
     bool found = false;
-    if (tab && romfs_image_pread(R->img, tab, doff, R->rom_files[k].off) == (ssize_t)doff) {
+    if (tab && romfs_read(R, tab, doff, pack_off) == (ssize_t)doff) {
         uint32_t cnt = tab[0x1A] | tab[0x1B] << 8;
         size_t names = 0x20 + (size_t)cnt * 16 + 8;
         for (uint32_t i = 0; i < cnt && names <= doff && !found; i++) {
@@ -1565,15 +1576,15 @@ static void haze_patch(void) {
             size_t at = names + (size_t)(attr & 0xFFFFFF) * 4;
             if (!(attr >> 24) || at + sizeof name > doff || memcmp(tab + at, name, sizeof name)) continue;
             memcpy(&ds, tab + 0x20 + i * 16 + 8, 4), memcpy(&de, tab + 0x20 + i * 16 + 12, 4);
-            found = de > ds && de - ds < (4u << 20);
+            found = de > ds && de - ds >= 0x30 && de - ds < (4u << 20) && de <= pack_size - doff;
         }
     }
     free(tab);
     if (!found) { LOG("[fs] haze: %s not found, the game's haze stays\n", name); return; }
     size_t n = de - ds;
-    uint64_t at = R->rom_files[k].off + doff + ds;
+    uint64_t at = pack_off + doff + ds;
     uint8_t *d = malloc(n);
-    if (!d || romfs_image_pread(R->img, d, n, at) != (ssize_t)n || memcmp(d, "AAMP", 4)) { free(d); return; }
+    if (!d || romfs_read(R, d, n, at) != (ssize_t)n || memcmp(d, "AAMP", 4)) { free(d); return; }
     float kk = pct / 100.0f, sc = 0.7f + 0.3f * kk;
     const uint32_t h[3] = {crc32_str("CalcMie"), crc32_str("CalcRayleigh"), crc32_str("CalcSfParamNear")};
     const float f[3] = {sc, sc, kk};
@@ -1587,7 +1598,8 @@ static void haze_patch(void) {
         if (df) fwrite(d, 1, n, df), fclose(df);
     }
     R->patches[R->npatches++] = (Patch){at, n, d};
-    LOG("[fs] haze %d %%: %d climate values (scattering x%.2f, near haze x%.2f)\n", pct, changed, sc, kk);
+    LOG("[fs] haze %d %%: %d climate values (scattering x%.2f, near haze x%.2f)%s\n",
+        pct, changed, sc, kk, pack_off != pack->off ? " in overlay TitleBG.pack" : "");
 }
 
 // The shrine sensor's volume is applied live in the mixer (runtime/shrine_sensor.c, runtime/services/audio.c): here
@@ -2042,12 +2054,12 @@ static ssize_t romfs_read(RomImage *m, uint8_t *dst, uint64_t size, uint64_t off
             ssize_t r = romfs_image_pread(m->img, dst + done, n, o);
             if (r < 0) r = 0;
             if ((uint64_t)r < n) memset(dst + done + r, 0, n - r);
-            // overlay the patched tables (file meta, and with added files: header, dir meta, file hash)
-            for (int k = 0; k < m->npatches; k++) {
-                uint64_t a = o > m->patches[k].off ? o : m->patches[k].off;
-                uint64_t b = o + n < m->patches[k].off + m->patches[k].size ? o + n : m->patches[k].off + m->patches[k].size;
-                if (a < b) memcpy(dst + done + (a - o), m->patches[k].data + (a - m->patches[k].off), b - a);
-            }
+        }
+        // Apply same-size patches to both the original image and the appended overlay region.
+        for (int k = 0; k < m->npatches; k++) {
+            uint64_t a = o > m->patches[k].off ? o : m->patches[k].off;
+            uint64_t b = o + n < m->patches[k].off + m->patches[k].size ? o + n : m->patches[k].off + m->patches[k].size;
+            if (a < b) memcpy(dst + done + (a - o), m->patches[k].data + (a - m->patches[k].off), b - a);
         }
         done += n;
     }

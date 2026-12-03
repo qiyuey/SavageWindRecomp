@@ -9,8 +9,11 @@
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
+#include <algorithm>
 #include <atomic>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "i18n.h"
@@ -43,7 +46,9 @@ extern "C" {
 #include "../collectibles.h"
 #include "../control.h"
 #include "../control_places.h"
+#include "../game_place.h"
 #include "../game_sites.h"
+bool fs_game_files_open(void);  // runtime/services/fs.c
 #include "../hle.h"
 #include "../items.h"
 #include "../motion.h"
@@ -116,7 +121,11 @@ extern "C" void menu_test_close(void) { set_open(false); }  // (SAVAGEWIND_MENU_
 // From the game's thread (the pause menu's Options and Achievements buttons: runtime/ui/game_options.mm
 // rt_pause_button): open the menu on that page; the presenting thread does it (menu_draws)
 static std::atomic<int> g_page_open_request{-1};
+static constexpr int QUIT_PAGE = 9;
+static constexpr int RETURN_CONFIRM_REQUEST = 0x100;
+static int g_quit_confirmation;
 extern "C" void menu_open_page(int id) { g_page_open_request.store(id); }
+extern "C" void menu_open_return_confirmation(void) { g_page_open_request.store(RETURN_CONFIRM_REQUEST); }
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("SAVAGEWIND_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("SAVAGEWIND_MENU_TAB")); }
@@ -642,8 +651,41 @@ static void load_fonts(void) {
 
 // Before a frame: another menu language may need other glyphs - the fonts and their texture are made again
 extern "C" void vk_imgui_fonts_changed(void);  // (runtime/nvn/vulkan/imgui_glue.cpp)
+#if defined(__linux__) && !defined(SW_METAL)
 extern "C" const char *vk_hdr_icc_description(void);  // (runtime/nvn/vulkan/device.c)
+#endif
 extern "C" const char *vk_hdr_output_name(void);
+
+#ifdef _WIN32
+extern "C" const char *vk_hdr_icc_profile(int *peak);
+#endif
+
+const char *hdr_peak_description(void) {
+    static thread_local std::string desc;
+    desc = tr("The brightest your display can show. The scene, flashes, particles, HUD and menus are capped to it. ");
+#ifdef _WIN32
+    int peak;
+    const char *profile = vk_hdr_icc_profile(&peak);
+    if (profile) {
+        char calibration[512];
+        snprintf(calibration, sizeof calibration, tr("Windows HDR calibration profile: %s, %d nits."),
+                 profile[0] ? profile : tr("Unknown"), peak);
+        desc += calibration;
+    } else if (peak < 0) {
+        desc += tr("Windows HDR calibration profile: not read yet.");
+    } else {
+        desc += tr("No Windows HDR calibration profile found; peak defaults to 1000 nits.");
+    }
+#elif defined(SW_METAL)
+    desc += tr("HDR output is not available in the Metal backend.");
+#elif defined(__linux__)
+    desc += vk_hdr_icc_description();
+#else
+    desc += tr("No Windows HDR calibration profile on this platform; set the peak manually.");
+#endif
+    desc += tr(" Moves in 10-nit steps.");
+    return desc.c_str();
+}
 static void fonts_follow_language(void) {
     bool hint_fonts = g_settings.quick_sort || g_settings.quick_drop || g_settings.quick_replace || g_settings.collectibles_map;
     bool need_hint_fonts = hint_fonts && g_romfs_dir && !g_hint_font_attempted;
@@ -1173,7 +1215,7 @@ static void tab_display(void) {
                    : tr("AMD FSR 3 is coming in a later version."));
         if (upscaler_available(UPSCALE_FSR4))  // (its own paragraph: the ones above keep their translations)
             uds += std::string("\n\n") + tr("AMD FSR 4: like FSR 3, but AMD's machine learning rebuilds the image. For AMD Radeon "
-                                              "graphics cards on Windows. Sharpening sets its own sharpening.");
+                                              "graphics cards on Windows and Linux. Sharpening sets its own sharpening.");
         uds += std::string("\n\n") + tr("NVIDIA DLSS: like FSR 3, but NVIDIA's machine learning rebuilds the image. For NVIDIA "
                                           "RTX graphics cards on Windows and Linux, with NVIDIA's DLSS library, which Savage Wind "
                                           "Configuration downloads.") +
@@ -1477,13 +1519,9 @@ static void tab_display(void) {
                 g_settings.hdr_tonemapper = tm;
             const bool psy_off = hdr_off || g_settings.hdr_tonemapper == 0;
             auto psy_sub = [psy_off]() { if (psy_off) opt_disable_next(); };
-            std::string peak_desc = "The brightest your display can show. The scene, flashes, particles, HUD and menus "
-                                    "are capped to it. ";
-            peak_desc += vk_hdr_icc_description();
-            peak_desc += " Moves in 10-nit steps.";
             hdr_sub();
             float p = g_settings.hdr_peak_nits ? (float)g_settings.hdr_peak_nits : 1000.0f;
-            if (opt_slider("HDR peak brightness", &p, 80, 10000, 10, 1000, "%g nits", peak_desc.c_str())) {
+            if (opt_slider("HDR peak brightness", &p, 80, 10000, 10, 1000, "%g nits", hdr_peak_description())) {
                 g_settings.hdr_peak_nits = (int)lroundf(p);
                 hdr_look_init_peak();  // (a default preset slot keeps the newly known peak)
             }
@@ -2025,7 +2063,7 @@ static void tab_language(bool in_game) {
 // since the last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
 static void tab_quit(float scale, bool in_game) {
-    static int ask;  // 0: the two choices; 1: start screen?; 2: desktop?
+    int &ask = g_quit_confirmation;  // 0: the two choices; 1: start screen?; 2: desktop?
     if (ask && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
         ask = 0;
     const char *lost = in_game ? tr("\n\nProgress since your last save is lost.") : "";
@@ -2205,6 +2243,37 @@ static void tp_send(float x, float y, float z, const char *name, char *notice, s
 
 // The Teleport tab (in game only): saved bookmarks (runtime/bookmarks.h) and named places (runtime/control_places.h),
 // teleporting through control_tp_request().
+static std::unordered_map<std::string, std::string> teleport_names;
+
+static void load_teleport_names(void) {
+    static int language = -1;
+    int current = ui_lang_generation();
+    if (language == current || !fs_game_files_open()) return;
+    language = current;
+    teleport_names.clear();
+    const char *ui = ui_lang();
+    const char *folder = !strcmp(ui, "zh-Hans") ? "CNzh" : !strcmp(ui, "zh-Hant") ? "TWzh" : nullptr;
+    if (!folder) return;
+    game_place_read_names(folder, [](void *, const char *label, size_t size, const char *text) {
+        std::string name(text);
+        name.erase(std::remove(name.begin(), name.end(), '\n'), name.end());
+        if (name.empty()) return;
+        ui_register_glyphs(name.c_str());
+        teleport_names.insert_or_assign(std::string(label, size), std::move(name));
+    }, nullptr);
+}
+
+static const char *teleport_name(const Place *place) {
+    auto it = teleport_names.find(place->key);
+    return it == teleport_names.end() ? tr(place->name) : it->second.c_str();
+}
+
+static const char *teleport_trial(const Place *place) {
+    if (place->kind != PLACE_SHRINE) return place->sub;
+    auto it = teleport_names.find(std::string(place->key) + "_sub");
+    return it == teleport_names.end() ? tr(place->sub) : it->second.c_str();
+}
+
 static void tab_teleport(void) {
     static char bm_name[BOOKMARK_NAME_MAX];
     static char search[64];
@@ -2226,7 +2295,7 @@ static void tab_teleport(void) {
         snprintf(notice, sizeof notice, "%s", tr(tp_msg));
     } else if (tp_active) {
         tp_active = false;
-        snprintf(notice, sizeof notice, "%s", tp_msg[0] ? tp_msg : tr("Arrived"));
+        snprintf(notice, sizeof notice, "%s", tp_msg[0] ? tr(tp_msg) : tr("Arrived"));
     }
     if (notice[0]) ImGui::TextDisabled("%s", notice);
 
@@ -2271,6 +2340,7 @@ static void tab_teleport(void) {
     opt_dropdown(tr("Category"), &cat, cats, P_COUNT, P_NONE, tr("The places of one kind."));
     if (cat == P_NONE && !search[0]) hint(tr("Choose a category, or type in Search, to see places."));
     if (cat != P_NONE || search[0]) {
+        load_teleport_names();
         int kind = cat >= P_SHRINE && cat <= P_KOROK ? (cat - 1) : -1;
         char wbuf[64];
         snprintf(wbuf, sizeof wbuf, "%s", search);
@@ -2278,22 +2348,46 @@ static void tab_teleport(void) {
         int nw = 0;
         for (char *tok = strtok(wbuf, " \t"); tok && nw < 12; tok = strtok(NULL, " \t")) words[nw++] = tok;
         const Place *hits[200];
-        int total = place_list(kind, nw, words, hits, 200);
-        int shown = total < 200 ? total : 200;
+        constexpr int max_hits = sizeof hits / sizeof *hits;
+        int total;
+        bool localized = !teleport_names.empty() &&
+                         std::any_of(search, search + strlen(search), [](unsigned char c) { return c >= 0x80; });
+        if (localized) {
+            int count = place_list(kind, 0, nullptr, nullptr, 0);
+            std::vector<const Place *> candidates(count);
+            place_list(kind, 0, nullptr, candidates.data(), count);
+            total = 0;
+            for (const Place *p : candidates) {
+                const char *name = teleport_name(p), *trial = teleport_trial(p);
+                if (!std::all_of(words, words + nw, [&](const char *word) {
+                        return strstr(name, word) || strstr(trial, word);
+                    })) continue;
+                if (total < max_hits) hits[total] = p;
+                total++;
+            }
+        } else {
+            total = place_list(kind, nw, words, hits, max_hits);
+        }
+        int shown = std::min(total, max_hits);
         for (int i = 0; i < shown; i++) {
             const Place *p = hits[i];
             bool vis = ImGui::IsRectVisible(ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 1.9f));
+            const char *name = teleport_name(p);
             std::string desc;
             if (vis) {
-                desc = place_kind_name(p->kind);
-                if (p->sub && p->sub[0]) desc += std::string(" - ") + p->sub;
+                desc = tr(cats[p->kind + 1]);
+                const char *trial = teleport_trial(p);
+                if (*trial) desc += std::string(" - ") + trial;
             }
-            if (opt_action(p->name, tr("Teleport"), vis ? desc.c_str() : NULL, false)) {
+            ImGui::PushID(p);
+            bool go = opt_action(name, tr("Teleport"), vis ? desc.c_str() : NULL, false);
+            ImGui::PopID();
+            if (go) {
                 float lift = p->ground ? 1.0f : p->kind == PLACE_KOROK ? 2.0f : 3.0f;
-                tp_send(p->x, p->y + lift, p->z, p->name, notice, sizeof notice, &tp_active);
+                tp_send(p->x, p->y + lift, p->z, name, notice, sizeof notice, &tp_active);
             }
         }
-        if (total > 200) {
+        if (total > max_hits) {
             char more[96];
             snprintf(more, sizeof more, tr("Showing first 200 of %d matches. Narrow Search to see more."), total);
             hint(more);
@@ -2329,12 +2423,6 @@ static void tab_about(void) {
     ImGui::Spacing();
     header("Controls");
     opt_toggle("Controller rumble", &g_settings.rumble, true, "Vibrate the controller during play.");
-    if (g_settings.rumble) {
-        float r = (float)g_settings.rumble_strength;
-        if (opt_slider("Rumble strength", &r, RUMBLE_STRENGTH_MIN, RUMBLE_STRENGTH_MAX, 10, RUMBLE_STRENGTH_DEFAULT, "%g%%",
-                       "100% is the game's own."))
-            g_settings.rumble_strength = (int)r;
-    }
     opt_toggle("Free camera with both sticks", &g_settings.freecam_sticks, true,
                "Clicking both sticks together turns the free camera on and off. Home on the keyboard always does. "
                "While it's on: F8 or d-pad up changes the filter, [ and ] or d-pad left and right the hour, F7 or "
@@ -3105,7 +3193,7 @@ static const char *page_name(int id) {
     case 4: return "amiibo";
     case 14: return "Gameplay";
     case 8: return "Controls";
-    case 9: return "Quit";
+    case QUIT_PAGE: return "Quit";
     case 10: return "Cheats";
     case 11: return "Teleport";
     case 12: return "Mods";
@@ -3284,15 +3372,15 @@ static void act_overlay_draw(ImGuiIO &io, float scale) {
     ImGui::SetNextWindowBgAlpha(0.7f);
     ImGui::Begin("##actlog", NULL, fl);
     ImGui::SetWindowFontScale(0.72f);
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "Actions the game asks for (also in the log)");
-    if (!n) ImGui::TextDisabled("press something");
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT_LIGHT), "%s", tr("Actions the game asks for (also in the log)"));
+    if (!n) ImGui::TextDisabled("%s", tr("press something"));
     for (int i = 0; i < n; i++) {
         const ActLogRow &r = rows[i];
         float age = (float)(now - r.last_ms) / 1000.f;
         ImVec4 c = r.holding || age < 1.5f ? ImVec4(1, 0.9f, 0.35f, 1) : age < 8 ? ImVec4(0.92f, 0.92f, 0.92f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1);
         const char *nm = act_name(r.id);
-        ImGui::TextColored(c, "%2d  %s   pressed x%u   held x%u%s", r.id, nm ? nm : "?", r.pressed, r.held,
-                           r.holding ? "   [HELD]" : "");
+        ImGui::TextColored(c, tr("%2d  %s   pressed x%u   held x%u%s"), r.id, nm ? tr(nm) : "?", r.pressed, r.held,
+                           r.holding ? tr("   [HELD]") : "");
     }
     ImGui::End();
     // the latest, big, fading over 1.5 s; one line per action pressed in that time
@@ -3307,7 +3395,8 @@ static void act_overlay_draw(ImGuiIO &io, float scale) {
         if (age >= 1.5f && !rows[i].holding) continue;
         float a = rows[i].holding ? 1.f : 1.f - age / 1.5f;
         const char *nm = act_name(rows[i].id);
-        ImGui::TextColored(ImVec4(1, 0.9f, 0.35f, a), "%d%s%s%s", rows[i].id, nm ? " " : "", nm ? nm : "", rows[i].holding ? "  (held)" : "");
+        ImGui::TextColored(ImVec4(1, 0.9f, 0.35f, a), "%d%s%s%s", rows[i].id, nm ? " " : "", nm ? tr(nm) : "",
+                           rows[i].holding ? tr("  (held)") : "");
         shown++;
     }
     ImGui::PopFont();
@@ -3315,7 +3404,9 @@ static void act_overlay_draw(ImGuiIO &io, float scale) {
 }
 
 #ifndef SW_METAL
-extern "C" void rec_drain(void);  // (runtime/nvn/vulkan/record.c)
+extern "C" void *vk_overlay_begin(void *primary);
+extern "C" void vk_overlay_end(void *primary, void *overlay);
+extern "C" void vk_imgui_new_frame(void);
 #endif
 
 // Native-style selector prompt. Draw-only: input still belongs to the game.
@@ -3385,9 +3476,6 @@ static void quick_inventory_hint_draw(const ImGuiIO &io) {
     }
 }
 
-// Everything menu_render draws, in one place: menu_render_needed (the caller's cue to drain the recorder first) and
-// menu_render (which decides again, and drains itself) must agree on it. The pointer's hover box, the console and the
-// gyro drag were missing here: their frames went to the command buffer while the recorder thread was still filling it.
 extern "C" bool link_health_read(int *cur_q, int *max_q);
 
 static void link_health_draw(ImGuiIO &io, float scale) {
@@ -3410,12 +3498,18 @@ static void link_health_draw(ImGuiIO &io, float scale) {
     dl->AddText(ImVec2(pos.x + pad_x, pos.y + pad_y), col, buf);
 }
 
+// Everything that can draw in the in-game overlay.
 static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bool *gyro_show = NULL, GyroScene *gyro = NULL) {
     if (int page = g_page_open_request.exchange(-1); page >= 0) {
         extern int g_tab_request_ext;
+        if (page == RETURN_CONFIRM_REQUEST) {
+            g_quit_confirmation = 1;
+            page = QUIT_PAGE;
+        }
         set_open(true);
         g_tab_request_ext = page;
     }
+    if (!g_open.load()) g_quit_confirmation = 0;
     float box[4];
     GyroScene gs;
     bool hover = pc_cursor_hover_box(pointer_box ? pointer_box : box);
@@ -3427,8 +3521,6 @@ static bool menu_draws(bool *pointer_hover = NULL, float *pointer_box = NULL, bo
            collect_map_shown() || ach_ui_active() || bench_hud_visible() || SDL_GetTicks() < g_notice_until.load();
 }
 
-bool menu_render_needed(void) { return menu_draws(); }
-
 #ifdef SW_METAL
 void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> target) {
     const double tw = target.width, th = target.height;
@@ -3436,10 +3528,6 @@ void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> targ
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     const double tw = target_w, th = target_h;
 #endif
-    bool open = g_open.load();
-    bool kbd = g_kbd.load() == 1;
-    bool sizes = g_sizes.load();
-    bool con = console_is_open();
     console_collect();
     GyroScene gyro_scene;
     bool gyro_scene_show;
@@ -3449,12 +3537,10 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         return;
     }
-#ifndef SW_METAL
-    // ImGui records into the frame's command buffer from this thread, which is the recorder's until it has caught up.
-    // The caller drains when menu_render_needed said so, but the pointer's hover box can appear (and the console and
-    // the gyro drag can open) between that call and this one: draining again here is cheap when nothing is queued.
-    rec_drain();
-#endif
+    bool open = g_open.load();
+    bool kbd = g_kbd.load() == 1;
+    bool sizes = g_sizes.load();
+    bool con = console_is_open();
 #ifdef SW_METAL
     if (!g_inited) init(dev);
 #else
@@ -3494,9 +3580,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
 #ifdef SW_METAL
     ImGui_ImplMetal_NewFrame(rp);
 #else
-    rec_queue_lock();  // (a new font texture is uploaded on the game's queue, which presents may be using: device.c)
-    ImGui_ImplVulkan_NewFrame();
-    rec_queue_unlock();
+    vk_imgui_new_frame();
 #endif
     ImGui::NewFrame();
 
@@ -3595,6 +3679,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui_ImplMetal_RenderDrawData(ImGui::GetDrawData(), cb, enc);
     [enc endEncoding];
 #else
-    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);  // inside the window image's rendering
+    void *overlay = vk_overlay_begin(cmd);
+    ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)overlay);
+    vk_overlay_end(cmd, overlay);
 #endif
 }

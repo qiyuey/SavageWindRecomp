@@ -358,15 +358,18 @@ static void capture_metadata(void) {
     g_snap.height = h;
 
     static const char *const up_names[] = {"Off", "MetalFX", "FSR 1", "FSR 3", "DLSS", "FSR 4", "XeSS"};
-    static const char *const sh_names[] = {"Console (896)", "High (2048)", "Ultra (4096)", "Extreme (8192)", "Potato (448)"};
+    static const char *const sh_names[] = {"Console (896)", "High (2048)", "Ultra (4096)", "Savage (8192)", "Potato (448)"};
     static const char *const dd_names[] = {"Original", "Medium", "High", "Potato"};
     int up = g_settings.upscaler >= 0 && g_settings.upscaler < UPSCALE_COUNT ? g_settings.upscaler : 0;
     int sh = g_settings.shadow_res >= 0 && g_settings.shadow_res < SHADOW_COUNT ? g_settings.shadow_res : 0;
     int dd = g_settings.draw_distance >= 0 && g_settings.draw_distance < DRAWDIST_COUNT ? g_settings.draw_distance : 0;
     int aa = rt_antialias();
-    const char *aa_s = rt_temporal_upscaler() ? rt_temporal_upscaler_name()
-                     : aa == AA_TAA ? "TAA" : aa == AA_SMAA ? "SMAA"
-                     : g_settings.game_fxaa ? "FXAA" : "Off";
+    const char *aa_s = rt_temporal_upscaler_name();
+    if (!aa_s) aa_s = aa == AA_TAA ? "TAA" : aa == AA_SMAA ? "SMAA" : g_settings.game_fxaa ? "FXAA" : "Off";
+    g_snap.upscaler_name = up_names[up];
+    g_snap.aa_name = aa_s;
+    g_snap.shadow_name = sh_names[sh];
+    g_snap.draw_distance_name = dd_names[dd];
     snprintf(g_snap.settings_summary, sizeof g_snap.settings_summary,
              "Upscaler: %s | AA: %s | Shadows: %s | Draw distance: %s",
              up_names[up], aa_s, sh_names[sh], dd_names[dd]);

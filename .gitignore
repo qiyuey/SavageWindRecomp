@@ -13,6 +13,10 @@ generated-*/
 /splash.png
 # build output, caches, saves and settings
 build/
+/savagewind.exe
+/savagewind-config.exe
+/swgame.dll*
+/aoc[0-9]/
 # a Nix build's symlink (flake.nix); the lock file is tracked
 /result
 /result-*

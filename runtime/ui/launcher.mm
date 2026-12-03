@@ -2365,7 +2365,7 @@ extern "C" void launcher_run(const char *root, int mode) {
     SDL_Window *win = ui_window();
     g_launcher_win = win;
     if (own_window) winsize_apply(win);  // (a window the game made before - back here from its title screen)
-    SDL_SetWindowTitle(win, g_setup_only ? "Savage Wind" : "Savage Wind Configuration");
+    SDL_SetWindowTitle(win, g_setup_only ? "Savage Wind" : tr("Savage Wind Configuration"));
 #ifdef SW_METAL
     CAMetalLayer *layer = (__bridge CAMetalLayer *)ui_metal_layer();
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ui_metal_device();
@@ -2440,7 +2440,9 @@ extern "C" void launcher_run(const char *root, int mode) {
         pthread_detach(t);
     }
 #endif
+#ifndef _WIN32
     if (g_settings.check_updates && !getenv("SAVAGEWIND_NO_UPDATE_CHECK")) update_check_start();
+#endif
     // SAVAGEWIND_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: settings[:<tab>] / askdelete / setup
     long shot_at = getenv("SAVAGEWIND_LAUNCHER_SHOT") ? atol(getenv("SAVAGEWIND_LAUNCHER_SHOT")) : 0, frame = 0;
     if (shot_at) {
@@ -2645,9 +2647,9 @@ extern "C" void launcher_run(const char *root, int mode) {
                 float wm_h = 20 * u, x = 16 * u;
                 ImVec2 wm_at(x, (head - wm_h) * 0.5f);
                 ui_draw_wordmark(wdl, wm_at, wm_h, false);
-                // "Configuration" in the same lettering, smaller and dimmer (the program's name: not translated);
-                // the first setup's "Set up" in text
                 if (g_setup_only) ui_draw_subtitle(wdl, wm_at, wm_h, "", tr("Set up"), UI_MUTED);
+                else if (!strcmp(ui_lang(), "zh-Hans"))
+                    ui_draw_subtitle(wdl, wm_at, wm_h, "", tr("Settings"), UI_TEXT_DIM);
                 else ui_draw_subtitle(wdl, wm_at, wm_h, "wordmark_config.png", "Configuration", UI_TEXT_DIM);  // (i18n-skip)
                 float bx = 46 * u;
                 ImGui::SetCursorScreenPos(ImVec2(ds.x - bx - 110 * u, (head - 30 * u) * 0.5f));

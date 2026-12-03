@@ -13,16 +13,22 @@ const char *g_game_version = "1.9.0";
 static Cpu test_cpu;
 static unsigned focused_kind, focus_count, help_count;
 static uint64_t focused_row;
+static unsigned return_confirmations;
 const char *tr(const char *s) { return s; }
 std::string ui_visual_order(const char *s) { return s; }  // (i18n.mm: right-to-left reordering, not under test)
+const char *hdr_peak_description(void) { abort(); }
 extern "C" {
+void menu_open_page(int) { abort(); }
+void menu_open_return_confirmation(void) { return_confirmations++; }
 // Reached by live Options code (window size rows), never called by this routing test.
 bool gamelib_compat(void) { return false; }
 int graphics_preset_current(void) { abort(); }
 void graphics_preset_apply(int) { abort(); }
 int settings_aa_row(void) { abort(); }
 void settings_aa_row_set(int) { abort(); }
-int graphics_preset_count(void) { abort(); }
+int graphics_preset_count(int) { abort(); }
+int graphics_preset_id(int, int) { abort(); }
+int graphics_preset_row(int, int) { abort(); }
 bool settings_handheld(void) { return false; }
 bool settings_steam_deck(void) { return false; }
 int fps_choices(const int **list) { static const int l[] = FPS_CHOICES; *list = l; return (int)(sizeof l / sizeof *l); }
@@ -30,10 +36,15 @@ const char *const g_gpreset_names[GPRESET_COUNT] = {"Potato", "Original", "High"
 const char *problem_report_make(void) { abort(); }
 void menu_request_window_apply(void) { abort(); }
 void winsize_name(WinSize, const char *, char *, int) { abort(); }
+void hdr_look_store(int) { abort(); }
 // PE resolves unused UI references before discarding their sections. These unrelated
 // services must never be called by this routing test, on either test platform.
 #ifdef _WIN32
 int color_lut_list(void) { abort(); }
+void hdr_look_init_peak(void) { abort(); }
+int hdr_look_current(void) { abort(); }
+void hdr_look_apply(int) { abort(); }
+void motion_status(MotionStatus *) { abort(); }
 void pc_cursor_options_page_changed(void) { abort(); }
 void pc_cursor_options_tick(uint64_t) { abort(); }
 bool upscaler_available(int) { abort(); }
@@ -66,6 +77,7 @@ void rt_request_reboot(int) { assert(false); }
 int language_pending(void) { return 0; }
 int input_last_device(void) { return DEVICE_KEYBOARD; }
 int input_pad_family(void) { return 1; }
+bool input_pad_id_sensor_only(SDL_JoystickID) { return false; }  // the synthetic controller has buttons
 void pc_cursor_options_focus(uint64_t, uint64_t row, unsigned kind) {
     focused_row = row; focused_kind = kind; focus_count++;
 }
@@ -77,6 +89,11 @@ void guest_call(Cpu *c, uint64_t fn) {
 }
 
 int main() {
+    assert(rt_pause_button(0x4d) == 0x4d && !return_confirmations);
+    assert(rt_pause_button(0x52) == 0 && return_confirmations == 1);
+    g_settings.old_ui = true;
+    assert(rt_pause_button(0x52) == 0 && return_confirmations == 2);
+    g_settings.old_ui = false;
     constexpr uint64_t base = 0x7000000000ull;
 #ifdef _WIN32
     void *mem = VirtualAlloc((void *)base, 0x20000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -236,5 +253,20 @@ int main() {
     wr32(screen + 0x36c0, 0); rt_opt_decide(ordinary);
     assert(bind_capture_active(&dev, &slot, &ms) && dev == BIND_DEV_ANY);
     bind_capture_cancel();
+    // Long HDR value ranges must not resolve as text from the next row.
+    uint32_t hdr_msg = MSG_BASE + (uint32_t)g_items.size() * MSG_STRIDE;
+    g_items.push_back(choice(P_HDR, "HDR UI brightness", "",
+                             [](const Item &) { return 921; },
+                             [](const Item &, int x) { return x == 320 ? "400 nits" : "1000 nits"; },
+                             nullptr, nullptr, 123));
+    g_items.push_back(button(P_HDR, "Next option", "", "", A_PAGE, P_HDR));
+    for (const auto &[id, expected] : {
+             std::pair<uint32_t, const char16_t *>{hdr_msg + MSG_VALUE + 320, u"400 nits"},
+             {hdr_msg + MSG_VALUE + 920, u"1000 nits"},
+             {hdr_msg + MSG_STRIDE + MSG_TITLE, u"Next option"},
+         }) {
+        assert(rt_opt_msg(id, msg_out));
+        assert(std::u16string((const char16_t *)(uintptr_t)rd64(msg_out)) == expected);
+    }
     puts("PASS: real Options hooks and capture engine, separate devices, navigation, mouse, CPU preservation, fallback");
 }

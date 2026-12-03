@@ -98,6 +98,7 @@ typedef struct {
     char gpu_name[96];
     char cpu_name[64];
     int width, height;
+    const char *upscaler_name, *aa_name, *shadow_name, *draw_distance_name;  // static text keys for the menu
     char settings_summary[256];
 } BenchSnapshot;
 
